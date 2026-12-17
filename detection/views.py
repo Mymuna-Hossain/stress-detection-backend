@@ -364,11 +364,7 @@ class VoiceAnalysisView(APIView):
 # LOAD TYPING ANALYSIS ML MODEL
 # =====================================================
 
-TYPING_MODEL_PATH = (
-    r"C:\Users\Hp\PycharmProjects\DjangoProject\DjangoProject"
-    r"\DjangoProject\stress_app\stress_project\stress_project"
-    r"\typing_analysis\keystrokesense-main\models\stress_model.pkl"
-)
+TYPING_MODEL_PATH = Path(__file__).resolve().parent.parent / "stress_model.pkl"
 
 typing_model = joblib.load(TYPING_MODEL_PATH)
 
