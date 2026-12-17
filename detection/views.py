@@ -132,12 +132,7 @@ def face_stress_analysis(request):
 # =====================================================
 # LOAD VOICE EMOTION MODEL
 # =====================================================
-
-MODEL_PATH = (
-    r"C:\Users\Hp\PycharmProjects\DjangoProject\DjangoProject"
-    r"\DjangoProject\stress_app\stress_project\stress_project"
-    r"\voice_model.pkl"
-)
+MODEL_PATH = Path(__file__).resolve().parent.parent / "voice_model.pkl"
 
 loaded_data = joblib.load(MODEL_PATH)
 
