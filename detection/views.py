@@ -5,6 +5,7 @@ import logging
 import joblib
 import numpy as np
 import librosa
+import cv2
 
 from pathlib import Path
 from functools import lru_cache
@@ -30,7 +31,6 @@ logger = logging.getLogger(__name__)
 # =====================================================
 # MODEL FILE PATHS
 # =====================================================
-
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 
@@ -155,8 +155,6 @@ def face_stress_analysis(request):
 
     try:
 
-        from deepface import DeepFace
-
         suffix = os.path.splitext(uploaded_image.name)[1] or ".jpg"
 
         with tempfile.NamedTemporaryFile(
@@ -168,6 +166,37 @@ def face_stress_analysis(request):
                 temp_file.write(chunk)
 
             temp_path = temp_file.name
+
+        # Reduce large image dimensions before analysis
+        image = cv2.imread(temp_path)
+
+        if image is None:
+            return Response(
+                {"error": "Invalid image file."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        height, width = image.shape[:2]
+        max_dimension = 480
+
+        if max(height, width) > max_dimension:
+
+            scale = max_dimension / max(height, width)
+
+            new_width = int(width * scale)
+            new_height = int(height * scale)
+
+            image = cv2.resize(
+                image,
+                (new_width, new_height),
+                interpolation=cv2.INTER_AREA
+            )
+
+            cv2.imwrite(temp_path, image)
+
+        del image
+
+        from deepface import DeepFace
 
         result = DeepFace.analyze(
             img_path=temp_path,
@@ -235,6 +264,7 @@ def face_stress_analysis(request):
 # VOICE STRESS ANALYSIS API
 # =====================================================
 
+
 class VoiceAnalysisView(APIView):
 
     parser_classes = [MultiPartParser, FormParser]
@@ -249,10 +279,16 @@ class VoiceAnalysisView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        # Maximum audio upload size: 10 MB
+        if audio_file.size > 10 * 1024 * 1024:
+            return Response(
+                {"error": "Audio file is too large. Maximum size is 10 MB."},
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            )
+
         temp_path = None
 
         try:
-
             voice_model, feature_columns = load_voice_model()
 
             suffix = os.path.splitext(audio_file.name)[1] or ".wav"
@@ -267,11 +303,13 @@ class VoiceAnalysisView(APIView):
 
                 temp_path = temp_file.name
 
+            # Process maximum 15 seconds
             y, sr = librosa.load(
                 temp_path,
                 sr=None,
                 mono=True,
-                duration=10
+                duration=15,
+                dtype=np.float32
             )
 
             if len(y) == 0:
@@ -286,8 +324,10 @@ class VoiceAnalysisView(APIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
+            # Energy
             energy = float(np.mean(y ** 2))
 
+            # Pitch - same method as training
             pitches = librosa.yin(
                 y,
                 fmin=50,
@@ -302,6 +342,9 @@ class VoiceAnalysisView(APIView):
                 if len(pitches) else 0.0
             )
 
+            del pitches
+
+            # MFCC
             mfcc = librosa.feature.mfcc(
                 y=y,
                 sr=sr,
@@ -310,13 +353,18 @@ class VoiceAnalysisView(APIView):
 
             mfcc_features = np.mean(mfcc, axis=1)
 
+            del mfcc
+            del y
+
             feature_values = {
                 "energy": energy,
-                "pitch": pitch,
+                "pitch": pitch
             }
 
             for i, value in enumerate(mfcc_features, start=1):
                 feature_values[f"mfcc_{i}"] = float(value)
+
+            del mfcc_features
 
             missing = [
                 col for col in feature_columns
@@ -335,7 +383,7 @@ class VoiceAnalysisView(APIView):
             features = np.array([[
                 feature_values[col]
                 for col in feature_columns
-            ]], dtype=float)
+            ]], dtype=np.float32)
 
             emotion = str(
                 voice_model.predict(features)[0]
@@ -430,13 +478,11 @@ class VoiceAnalysisView(APIView):
             )
 
         finally:
-
             if temp_path and os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
                 except OSError:
                     logger.exception("VOICE TEMP FILE CLEANUP FAILED")
-
 
 # =====================================================
 # TYPING STRESS ANALYSIS API
