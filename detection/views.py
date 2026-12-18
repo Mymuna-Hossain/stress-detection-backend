@@ -2,10 +2,9 @@
 import os
 import tempfile
 import logging
+import gc
 import joblib
 import numpy as np
-import librosa
-import cv2
 
 from pathlib import Path
 from functools import lru_cache
@@ -155,6 +154,8 @@ def face_stress_analysis(request):
 
     try:
 
+        import cv2
+
         suffix = os.path.splitext(uploaded_image.name)[1] or ".jpg"
 
         with tempfile.NamedTemporaryFile(
@@ -167,7 +168,8 @@ def face_stress_analysis(request):
 
             temp_path = temp_file.name
 
-        # Reduce large image dimensions before analysis
+        # Read and resize image
+
         image = cv2.imread(temp_path)
 
         if image is None:
@@ -177,6 +179,7 @@ def face_stress_analysis(request):
             )
 
         height, width = image.shape[:2]
+
         max_dimension = 480
 
         if max(height, width) > max_dimension:
@@ -186,15 +189,19 @@ def face_stress_analysis(request):
             new_width = int(width * scale)
             new_height = int(height * scale)
 
-            image = cv2.resize(
+            resized_image = cv2.resize(
                 image,
                 (new_width, new_height),
                 interpolation=cv2.INTER_AREA
             )
 
-            cv2.imwrite(temp_path, image)
+            cv2.imwrite(temp_path, resized_image)
+
+            del resized_image
 
         del image
+
+        # Import DeepFace only when required
 
         from deepface import DeepFace
 
@@ -245,7 +252,9 @@ def face_stress_analysis(request):
         })
 
     except Exception:
+
         logger.exception("FACE ANALYSIS FAILED")
+
         return Response(
             {"error": "Face analysis failed. Check server logs."},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -259,11 +268,12 @@ def face_stress_analysis(request):
             except OSError:
                 logger.exception("FACE TEMP FILE CLEANUP FAILED")
 
+        gc.collect()
+
 
 # =====================================================
 # VOICE STRESS ANALYSIS API
 # =====================================================
-
 
 class VoiceAnalysisView(APIView):
 
@@ -280,6 +290,7 @@ class VoiceAnalysisView(APIView):
             )
 
         # Maximum audio upload size: 10 MB
+
         if audio_file.size > 10 * 1024 * 1024:
             return Response(
                 {"error": "Audio file is too large. Maximum size is 10 MB."},
@@ -289,6 +300,9 @@ class VoiceAnalysisView(APIView):
         temp_path = None
 
         try:
+
+            import librosa
+
             voice_model, feature_columns = load_voice_model()
 
             suffix = os.path.splitext(audio_file.name)[1] or ".wav"
@@ -304,6 +318,7 @@ class VoiceAnalysisView(APIView):
                 temp_path = temp_file.name
 
             # Process maximum 15 seconds
+
             y, sr = librosa.load(
                 temp_path,
                 sr=None,
@@ -325,9 +340,11 @@ class VoiceAnalysisView(APIView):
                 )
 
             # Energy
+
             energy = float(np.mean(y ** 2))
 
             # Pitch - same method as training
+
             pitches = librosa.yin(
                 y,
                 fmin=50,
@@ -345,6 +362,7 @@ class VoiceAnalysisView(APIView):
             del pitches
 
             # MFCC
+
             mfcc = librosa.feature.mfcc(
                 y=y,
                 sr=sr,
@@ -413,6 +431,8 @@ class VoiceAnalysisView(APIView):
                         "Speaking loudly does not necessarily mean anger."
                     )
 
+            # Emotion base score
+
             emotion_base = {
                 "calm": 10,
                 "happy": 20,
@@ -424,11 +444,15 @@ class VoiceAnalysisView(APIView):
                 "fearful": 85
             }.get(emotion, 40)
 
+            # Energy adjustment
+
             energy_adjustment = np.clip(
                 (np.log10(max(energy, 1e-8)) + 2.5) * 4,
                 -8,
                 8
             )
+
+            # Pitch adjustment
 
             pitch_adjustment = np.clip(
                 (pitch - 180) / 25,
@@ -468,7 +492,9 @@ class VoiceAnalysisView(APIView):
             })
 
         except Exception as e:
+
             logger.exception("VOICE ANALYSIS FAILED")
+
             return Response(
                 {
                     "error": "Voice analysis failed",
@@ -478,11 +504,15 @@ class VoiceAnalysisView(APIView):
             )
 
         finally:
+
             if temp_path and os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
                 except OSError:
                     logger.exception("VOICE TEMP FILE CLEANUP FAILED")
+
+            gc.collect()
+
 
 # =====================================================
 # TYPING STRESS ANALYSIS API
