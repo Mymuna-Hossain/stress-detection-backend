@@ -4,7 +4,9 @@ import tempfile
 import joblib
 import numpy as np
 import librosa
+
 from pathlib import Path
+from functools import lru_cache
 
 from rest_framework import generics, status
 from rest_framework.decorators import (
@@ -17,10 +19,102 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
-from deepface import DeepFace
-
 from .models import StressReport
 from .serializers import StressReportSerializer, RegisterSerializer
+
+
+# =====================================================
+# MODEL FILE PATHS
+# =====================================================
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+
+VOICE_MODEL_PATH = (
+    BASE_DIR
+    / "stress_project"
+    / "stress_project"
+    / "voice_model.pkl"
+)
+
+TYPING_MODEL_PATH = (
+    BASE_DIR
+    / "stress_project"
+    / "stress_project"
+    / "typing_analysis"
+    / "keystrokesense-main"
+    / "models"
+    / "stress_model.pkl"
+)
+
+
+# =====================================================
+# LOAD VOICE MODEL ONLY WHEN REQUIRED
+# =====================================================
+
+@lru_cache(maxsize=1)
+def load_voice_model():
+
+    if not VOICE_MODEL_PATH.exists():
+        raise FileNotFoundError(
+            f"Voice model not found: {VOICE_MODEL_PATH}"
+        )
+
+    loaded_data = joblib.load(VOICE_MODEL_PATH)
+
+    if isinstance(loaded_data, dict):
+
+        if "model" not in loaded_data:
+            raise ValueError(
+                "voice_model.pkl does not contain a 'model' key."
+            )
+
+        model = loaded_data["model"]
+
+        columns = loaded_data.get(
+            "feature_columns",
+            [
+                "energy",
+                "pitch",
+                *[f"mfcc_{i}" for i in range(1, 14)]
+            ]
+        )
+
+    else:
+
+        model = loaded_data
+
+        columns = [
+            "energy",
+            "pitch",
+            *[f"mfcc_{i}" for i in range(1, 14)]
+        ]
+
+    return model, list(columns)
+
+
+# =====================================================
+# LOAD TYPING MODEL ONLY WHEN REQUIRED
+# =====================================================
+
+@lru_cache(maxsize=1)
+def load_typing_model():
+
+    if not TYPING_MODEL_PATH.exists():
+        raise FileNotFoundError(
+            f"Typing model not found: {TYPING_MODEL_PATH}"
+        )
+
+    return joblib.load(TYPING_MODEL_PATH)
+
+
+TYPING_FEATURES = [
+    "chars_per_sec",
+    "mistakes_per_char",
+    "difficulty_score",
+    "word_mistake_rate",
+    "accuracy_percent",
+    "sleep_hours",
+]
 
 
 # =====================================================
@@ -29,23 +123,28 @@ from .serializers import StressReportSerializer, RegisterSerializer
 # =====================================================
 
 class StressReportListCreateView(generics.ListCreateAPIView):
+
     serializer_class = StressReportSerializer
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
+
         return StressReport.objects.filter(
             user=self.request.user
-        ).order_by('-created_at')
+        ).order_by("-created_at")
 
     def perform_create(self, serializer):
+
         serializer.save(user=self.request.user)
 
 
 class StressReportDetailView(generics.RetrieveUpdateDestroyAPIView):
+
     serializer_class = StressReportSerializer
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
+
         return StressReport.objects.filter(
             user=self.request.user
         )
@@ -70,6 +169,10 @@ def face_stress_analysis(request):
     temp_path = None
 
     try:
+
+        # Import DeepFace only when Face Analysis is requested.
+        from deepface import DeepFace
+
         suffix = os.path.splitext(uploaded_image.name)[1] or ".jpg"
 
         with tempfile.NamedTemporaryFile(
@@ -89,9 +192,16 @@ def face_stress_analysis(request):
         )
 
         if isinstance(result, list):
+
+            if not result:
+                return Response(
+                    {"error": "No face detected in the image."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
             result = result[0]
 
-        emotions = result["emotion"]
+        emotions = result.get("emotion", {})
 
         face_score = (
             float(emotions.get("fear", 0)) * 1.0
@@ -101,6 +211,8 @@ def face_stress_analysis(request):
             + float(emotions.get("surprise", 0)) * 0.2
         )
 
+        face_score = float(np.clip(face_score, 0, 100))
+
         if face_score <= 20:
             level = "Low"
         elif face_score <= 50:
@@ -109,7 +221,7 @@ def face_stress_analysis(request):
             level = "High"
 
         return Response({
-            "dominant_emotion": result["dominant_emotion"],
+            "dominant_emotion": result.get("dominant_emotion"),
             "emotion_scores": emotions,
             "face_stress_score": round(face_score, 2),
             "face_stress_level": level,
@@ -120,45 +232,20 @@ def face_stress_analysis(request):
         })
 
     except Exception as e:
+
         return Response(
             {"error": str(e)},
-            status=status.HTTP_400_BAD_REQUEST
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
 
     finally:
+
         if temp_path and os.path.exists(temp_path):
-            os.remove(temp_path)
 
-
-# =====================================================
-# LOAD VOICE EMOTION MODEL
-# =====================================================
-MODEL_PATH = Path(__file__).resolve().parent.parent / "voice_model.pkl"
-
-loaded_data = joblib.load(MODEL_PATH)
-
-if isinstance(loaded_data, dict):
-
-    voice_model = loaded_data["model"]
-
-    feature_columns = loaded_data.get(
-        "feature_columns",
-        [
-            "energy",
-            "pitch",
-            *[f"mfcc_{i}" for i in range(1, 14)]
-        ]
-    )
-
-else:
-
-    voice_model = loaded_data
-
-    feature_columns = [
-        "energy",
-        "pitch",
-        *[f"mfcc_{i}" for i in range(1, 14)]
-    ]
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
 
 
 # =====================================================
@@ -182,6 +269,10 @@ class VoiceAnalysisView(APIView):
         temp_path = None
 
         try:
+
+            # Load the voice model only when needed.
+            voice_model, feature_columns = load_voice_model()
+
             suffix = os.path.splitext(audio_file.name)[1] or ".wav"
 
             with tempfile.NamedTemporaryFile(
@@ -207,13 +298,13 @@ class VoiceAnalysisView(APIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
-            energy = float(np.mean(y ** 2))
-
             if sr < 102:
                 return Response(
                     {"error": "Audio sample rate is too low."},
                     status=status.HTTP_400_BAD_REQUEST
                 )
+
+            energy = float(np.mean(y ** 2))
 
             pitches = librosa.yin(
                 y,
@@ -347,35 +438,20 @@ class VoiceAnalysisView(APIView):
             })
 
         except Exception as e:
+
             return Response(
                 {"error": str(e)},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
         finally:
+
             if temp_path and os.path.exists(temp_path):
+
                 try:
                     os.remove(temp_path)
                 except OSError:
                     pass
-
-
-# =====================================================
-# LOAD TYPING ANALYSIS ML MODEL
-# =====================================================
-
-TYPING_MODEL_PATH = Path(__file__).resolve().parent.parent / "stress_model.pkl"
-
-typing_model = joblib.load(TYPING_MODEL_PATH)
-
-TYPING_FEATURES = [
-    "chars_per_sec",
-    "mistakes_per_char",
-    "difficulty_score",
-    "word_mistake_rate",
-    "accuracy_percent",
-    "sleep_hours",
-]
 
 
 # =====================================================
@@ -400,12 +476,14 @@ def typing_stress_analysis(request):
         )
 
     try:
+
         values = [
             float(request.data[name])
             for name in TYPING_FEATURES
         ]
 
     except (TypeError, ValueError):
+
         return Response(
             {"error": "All typing features must be numeric."},
             status=status.HTTP_400_BAD_REQUEST
@@ -430,6 +508,10 @@ def typing_stress_analysis(request):
         )
 
     try:
+
+        # Load the typing model only when needed.
+        typing_model = load_typing_model()
+
         features = np.array([values], dtype=float)
 
         prediction = int(typing_model.predict(features)[0])
@@ -473,6 +555,7 @@ def typing_stress_analysis(request):
         )
 
     except Exception as e:
+
         return Response(
             {"error": str(e)},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -490,6 +573,7 @@ def typing_stress_analysis(request):
 def combined_stress_analysis(request):
 
     try:
+
         face_score = float(request.data["face_score"])
         voice_score = float(request.data["voice_score"])
         typing_score = float(request.data["typing_score"])
@@ -539,7 +623,6 @@ def combined_stress_analysis(request):
                 "if you continue feeling stressed."
             )
 
-        # Save report for the currently logged-in user
         report = StressReport.objects.create(
             user=request.user,
             face_score=face_score,
@@ -571,6 +654,7 @@ def combined_stress_analysis(request):
         )
 
     except (KeyError, ValueError, TypeError):
+
         return Response(
             {"error": "Please provide all three valid scores."},
             status=status.HTTP_400_BAD_REQUEST
@@ -582,5 +666,6 @@ def combined_stress_analysis(request):
 # =====================================================
 
 class RegisterView(generics.CreateAPIView):
+
     serializer_class = RegisterSerializer
     permission_classes = [AllowAny]
