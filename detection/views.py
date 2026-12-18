@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 # =====================================================
 
 
-BASE_DIR = Path(__file__).resolve().parents[2]
+BASE_DIR = Path(__file__).resolve().parents[1]
 
 # VOICE MODEL PATH
 VOICE_MODEL_PATH = (
