@@ -1,6 +1,7 @@
 
 import os
 import tempfile
+import logging
 import joblib
 import numpy as np
 import librosa
@@ -21,6 +22,9 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 
 from .models import StressReport
 from .serializers import StressReportSerializer, RegisterSerializer
+
+
+logger = logging.getLogger(__name__)
 
 
 # =====================================================
@@ -48,7 +52,7 @@ TYPING_MODEL_PATH = (
 
 
 # =====================================================
-# LOAD VOICE MODEL ONLY WHEN REQUIRED
+# LOAD VOICE MODEL
 # =====================================================
 
 @lru_cache(maxsize=1)
@@ -80,9 +84,7 @@ def load_voice_model():
         )
 
     else:
-
         model = loaded_data
-
         columns = [
             "energy",
             "pitch",
@@ -93,7 +95,7 @@ def load_voice_model():
 
 
 # =====================================================
-# LOAD TYPING MODEL ONLY WHEN REQUIRED
+# LOAD TYPING MODEL
 # =====================================================
 
 @lru_cache(maxsize=1)
@@ -119,7 +121,6 @@ TYPING_FEATURES = [
 
 # =====================================================
 # STRESS REPORT APIs
-# USER CAN ONLY ACCESS THEIR OWN REPORTS
 # =====================================================
 
 class StressReportListCreateView(generics.ListCreateAPIView):
@@ -128,13 +129,11 @@ class StressReportListCreateView(generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-
         return StressReport.objects.filter(
             user=self.request.user
         ).order_by("-created_at")
 
     def perform_create(self, serializer):
-
         serializer.save(user=self.request.user)
 
 
@@ -144,7 +143,6 @@ class StressReportDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-
         return StressReport.objects.filter(
             user=self.request.user
         )
@@ -170,7 +168,6 @@ def face_stress_analysis(request):
 
     try:
 
-        # Import DeepFace only when Face Analysis is requested.
         from deepface import DeepFace
 
         suffix = os.path.splitext(uploaded_image.name)[1] or ".jpg"
@@ -231,21 +228,20 @@ def face_stress_analysis(request):
             )
         })
 
-    except Exception as e:
-
+    except Exception:
+        logger.exception("FACE ANALYSIS FAILED")
         return Response(
-            {"error": str(e)},
+            {"error": "Face analysis failed. Check server logs."},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
 
     finally:
 
         if temp_path and os.path.exists(temp_path):
-
             try:
                 os.remove(temp_path)
             except OSError:
-                pass
+                logger.exception("FACE TEMP FILE CLEANUP FAILED")
 
 
 # =====================================================
@@ -270,7 +266,6 @@ class VoiceAnalysisView(APIView):
 
         try:
 
-            # Load the voice model only when needed.
             voice_model, feature_columns = load_voice_model()
 
             suffix = os.path.splitext(audio_file.name)[1] or ".wav"
@@ -437,21 +432,20 @@ class VoiceAnalysisView(APIView):
                 )
             })
 
-        except Exception as e:
-
+        except Exception:
+            logger.exception("VOICE ANALYSIS FAILED")
             return Response(
-                {"error": str(e)},
+                {"error": "Voice analysis failed. Check server logs."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
         finally:
 
             if temp_path and os.path.exists(temp_path):
-
                 try:
                     os.remove(temp_path)
                 except OSError:
-                    pass
+                    logger.exception("VOICE TEMP FILE CLEANUP FAILED")
 
 
 # =====================================================
@@ -482,34 +476,24 @@ def typing_stress_analysis(request):
             for name in TYPING_FEATURES
         ]
 
-    except (TypeError, ValueError):
+        if not np.all(np.isfinite(values)):
+            return Response(
+                {"error": "Feature values must be finite."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
-        return Response(
-            {"error": "All typing features must be numeric."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
+        if not 0 <= values[4] <= 100:
+            return Response(
+                {"error": "accuracy_percent must be between 0 and 100."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
-    if not np.all(np.isfinite(values)):
-        return Response(
-            {"error": "Feature values must be finite."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
+        if values[5] < 0:
+            return Response(
+                {"error": "sleep_hours cannot be negative."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
-    if not 0 <= values[4] <= 100:
-        return Response(
-            {"error": "accuracy_percent must be between 0 and 100."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    if values[5] < 0:
-        return Response(
-            {"error": "sleep_hours cannot be negative."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    try:
-
-        # Load the typing model only when needed.
         typing_model = load_typing_model()
 
         features = np.array([values], dtype=float)
@@ -535,9 +519,8 @@ def typing_stress_analysis(request):
         }
 
         if prediction not in result_mapping:
-            return Response(
-                {"error": "Unexpected model prediction."},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            raise ValueError(
+                f"Unexpected model prediction: {prediction}"
             )
 
         result = result_mapping[prediction]
@@ -554,7 +537,18 @@ def typing_stress_analysis(request):
             status=status.HTTP_200_OK
         )
 
+    except (TypeError, ValueError) as e:
+
+        logger.exception("TYPING INPUT OR PREDICTION ERROR")
+
+        return Response(
+            {"error": str(e)},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
     except Exception as e:
+
+        logger.exception("TYPING ANALYSIS FAILED")
 
         return Response(
             {"error": str(e)},
@@ -564,8 +558,6 @@ def typing_stress_analysis(request):
 
 # =====================================================
 # COMBINED STRESS ANALYSIS API
-# JWT LOGIN REQUIRED
-# SAVE REPORT WITH LOGGED-IN USER
 # =====================================================
 
 @api_view(["POST"])
