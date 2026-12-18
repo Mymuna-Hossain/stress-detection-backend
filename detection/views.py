@@ -41,13 +41,8 @@ VOICE_MODEL_PATH = (
 )
 
 TYPING_MODEL_PATH = (
-    BASE_DIR
-    / "stress_project"
-    / "stress_project"
-    / "typing_analysis"
-    / "keystrokesense-main"
-    / "models"
-    / "stress_model.pkl"
+    BASE_DIR / "stress_project" / "typing_analysis"
+    / "keystrokesense-main" / "models" / "stress_model.pkl"
 )
 
 
@@ -432,10 +427,13 @@ class VoiceAnalysisView(APIView):
                 )
             })
 
-        except Exception:
+        except Exception as e:
             logger.exception("VOICE ANALYSIS FAILED")
             return Response(
-                {"error": "Voice analysis failed. Check server logs."},
+                {
+                    "error": "Voice analysis failed",
+                    "details": str(e)
+                },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
