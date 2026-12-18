@@ -31,19 +31,26 @@ logger = logging.getLogger(__name__)
 # MODEL FILE PATHS
 # =====================================================
 
+
 BASE_DIR = Path(__file__).resolve().parents[2]
 
+# VOICE MODEL PATH
 VOICE_MODEL_PATH = (
     BASE_DIR
-    / "stress_project"
     / "stress_project"
     / "voice_model.pkl"
 )
 
+# TYPING MODEL PATH
 TYPING_MODEL_PATH = (
-    BASE_DIR / "stress_project" / "typing_analysis"
-    / "keystrokesense-main" / "models" / "stress_model.pkl"
+    BASE_DIR
+    / "stress_project"
+    / "typing_analysis"
+    / "keystrokesense-main"
+    / "models"
+    / "stress_model.pkl"
 )
+
 
 
 # =====================================================
